@@ -29,16 +29,31 @@ type Event struct {
 }
 
 // Logger writes OpenTelemetry log records to stdout, one JSON object per line.
+// It also owns the span exporter of the service (see the package comment).
 type Logger struct {
-	service string
-	out     io.Writer
+	service  string
+	out      io.Writer
+	exporter *exporter
 
 	mu sync.Mutex
 }
 
-// NewLogger returns a logger for service. Lines go to stdout.
+// NewLogger returns a logger for service. Lines go to stdout. Spans go to
+// OTEL_EXPORTER_OTLP_ENDPOINT when it is set.
 func NewLogger(service string) *Logger {
-	return &Logger{service: service, out: os.Stdout}
+	l := &Logger{service: service, out: os.Stdout}
+	if url := tracesEndpoint(); url != "" {
+		l.exporter = newExporter(url, service)
+	}
+	return l
+}
+
+// Shutdown sends the spans still buffered. Call it before the process exits.
+func (l *Logger) Shutdown(ctx context.Context) error {
+	if l == nil || l.exporter == nil {
+		return nil
+	}
+	return l.exporter.shutdown(ctx)
 }
 
 func (l *Logger) Debug(ctx context.Context, message string, attrs map[string]any) {
@@ -105,7 +120,7 @@ func (l *Logger) Log(ctx context.Context, ev Event) {
 			t.Service = l.service
 		}
 		line["trace_id"] = t.TraceID
-		line["span_id"] = t.SpanID
+		line["span_id"] = currentSpanID(ctx, t)
 		line["trace_flags"] = 1
 		if t.Feature != "" {
 			attrs[AttrFeature] = t.Feature

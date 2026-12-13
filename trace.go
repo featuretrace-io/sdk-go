@@ -3,6 +3,13 @@
 // It writes one OpenTelemetry log record per line to stdout, the format the
 // FeatureTrace agent parses, and carries the same trace marks as the
 // JavaScript SDK: a finished success or failure, and an explicit long process.
+//
+// With OTEL_EXPORTER_OTLP_ENDPOINT set (the agent's OTLP/HTTP address, for
+// example http://featuretrace-agent:4318), it also sends spans: one server
+// span per request, one client span per call made through Transport, and the
+// spans started with StartSpan. Calls carry the W3C traceparent header, so a
+// trace's spans nest across services. The agent judges a trace's spans and
+// logs together.
 package sdk
 
 import (
@@ -41,6 +48,12 @@ type Trace struct {
 	// LongProcess tells the agent to forward the trace and let the backend
 	// filter it after it is stored.
 	LongProcess bool
+	// ParentSpanID is the caller's span, from its traceparent header.
+	ParentSpanID string
+
+	// exporter sends this trace's spans; nil when spans are off or the trace
+	// id is not a W3C id.
+	exporter *exporter
 }
 
 type traceKey struct{}
@@ -108,7 +121,9 @@ func MarkLongProcess(ctx context.Context, log *Logger) {
 	})
 }
 
-// PropagationHeaders returns the headers an outgoing call needs to join this trace.
+// PropagationHeaders returns the headers an outgoing call needs to join this
+// trace: x-trace-id and x-feature, and traceparent naming the current span as
+// the parent. Transport sets them for you, with a client span.
 func PropagationHeaders(ctx context.Context) http.Header {
 	h := make(http.Header)
 	t, ok := FromContext(ctx)
@@ -118,6 +133,9 @@ func PropagationHeaders(ctx context.Context) http.Header {
 	h.Set(TraceIDHeader, t.TraceID)
 	if t.Feature != "" {
 		h.Set(FeatureHeader, t.Feature)
+	}
+	if validTraceID(t.TraceID) {
+		h.Set(TraceparentHeader, formatTraceparent(t.TraceID, currentSpanID(ctx, t)))
 	}
 	return h
 }
