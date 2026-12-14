@@ -1,0 +1,31 @@
+# A Go module is released by its tag; there is nothing to upload.
+#
+#   git tag v0.2.0 && git push origin v0.2.0
+#
+# This checks the tag against Version and asks the public module proxy to
+# fetch it, so `go get featuretrace.io/sdk@v0.2.0` and pkg.go.dev see it at once.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  proxy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Tag matches Version
+        run: grep -q "const Version = \"${GITHUB_REF_NAME#v}\"" exporter.go
+      - run: go test ./...
+      - name: Fetch through proxy.golang.org
+        run: |
+          cd "$(mktemp -d)"
+          go mod init probe
+          GOPROXY=https://proxy.golang.org GOFLAGS=-mod=mod go get "featuretrace.io/sdk@${GITHUB_REF_NAME}"
