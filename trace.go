@@ -9,7 +9,8 @@
 // span per request, one client span per call made through Transport, and the
 // spans started with StartSpan. Calls carry the W3C traceparent header, so a
 // trace's spans nest across services. The agent judges a trace's spans and
-// logs together.
+// logs together. Metrics go the same way: HTTP requests and the Go runtime by
+// themselves, and the ones made with NewCounter, NewGauge and NewHistogram.
 package sdk
 
 import (
@@ -54,6 +55,8 @@ type Trace struct {
 	// exporter sends this trace's spans; nil when spans are off or the trace
 	// id is not a W3C id.
 	exporter *exporter
+	// meter takes the metrics of the calls this trace makes.
+	meter *meter
 }
 
 type traceKey struct{}

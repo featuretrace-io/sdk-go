@@ -20,6 +20,9 @@ type otlpSink struct {
 }
 
 func (s *otlpSink) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/v1/metrics" {
+		return
+	}
 	body, _ := io.ReadAll(r.Body)
 	var req struct {
 		ResourceSpans []struct {

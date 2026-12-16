@@ -21,6 +21,7 @@ func (l *Logger) Middleware(next http.Handler) http.Handler {
 			SpanID:  NewSpanID(),
 			Feature: acceptID(r.Header.Get(FeatureHeader)),
 			Service: l.service,
+			meter:   l.meter,
 		}
 		if traceID, parent, ok := parseTraceparent(r.Header.Get(TraceparentHeader)); ok {
 			tr.TraceID, tr.ParentSpanID = traceID, parent
@@ -52,12 +53,24 @@ func (l *Logger) Middleware(next http.Handler) http.Handler {
 		inner := r.WithContext(ctx)
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		start := time.Now()
+		finished := func(string, int) {}
+		if !health {
+			finished = l.meter.requestStarted(ctx, r)
+		}
+		served := false
+		defer func() {
+			if !served { // the handler panicked: net/http closes the connection
+				finished(routeOf(inner.Pattern), http.StatusInternalServerError)
+			}
+		}()
 		next.ServeHTTP(sw, inner)
+		served = true
 		if health {
 			return
 		}
 
 		status := sw.status
+		finished(routeOf(inner.Pattern), status)
 		outcome := OutcomeSuccess
 		level := "info"
 		if status >= 500 {
@@ -139,9 +152,11 @@ func Transport(base http.RoundTripper) http.RoundTripper {
 type roundTripper struct{ base http.RoundTripper }
 
 func (rt roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	if _, ok := FromContext(req.Context()); !ok {
+	t, ok := FromContext(req.Context())
+	if !ok {
 		return rt.base.RoundTrip(req)
 	}
+	start := time.Now()
 	ctx, span := startSpan(req.Context(), req.Method+" "+req.URL.Host, SpanKindClient)
 	span.SetAttr("http.request.method", req.Method)
 	span.SetAttr("server.address", req.URL.Host)
@@ -153,10 +168,12 @@ func (rt roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	res, err := rt.base.RoundTrip(out)
 	if err != nil {
+		t.meter.callMade(ctx, req.Method, req.URL, start, 0)
 		span.SetError(err.Error())
 		span.End()
 		return nil, err
 	}
+	t.meter.callMade(ctx, req.Method, req.URL, start, res.StatusCode)
 	span.SetAttr("http.response.status_code", statusCode(res.StatusCode))
 	if res.StatusCode >= 500 {
 		span.SetError(fmt.Sprintf("HTTP %d", res.StatusCode))

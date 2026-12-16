@@ -3,6 +3,7 @@ package sdk
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"strconv"
@@ -34,26 +35,39 @@ type Logger struct {
 	service  string
 	out      io.Writer
 	exporter *exporter
+	// meter takes the HTTP metrics; ownsMeter when Shutdown ends it.
+	meter     *meter
+	ownsMeter bool
 
 	mu sync.Mutex
 }
 
-// NewLogger returns a logger for service. Lines go to stdout. Spans go to
-// OTEL_EXPORTER_OTLP_ENDPOINT when it is set.
+// NewLogger returns a logger for service. Lines go to stdout. Spans and
+// metrics go to OTEL_EXPORTER_OTLP_ENDPOINT when it is set. Metrics are sent
+// once per process, under the service of the first logger.
 func NewLogger(service string) *Logger {
-	l := &Logger{service: service, out: os.Stdout}
+	l := &Logger{service: service, out: os.Stdout, meter: defaultMeter}
+	l.ownsMeter = defaultMeter.begin(metricsEndpoint(), service)
 	if url := tracesEndpoint(); url != "" {
 		l.exporter = newExporter(url, service)
 	}
 	return l
 }
 
-// Shutdown sends the spans still buffered. Call it before the process exits.
+// Shutdown sends the spans still buffered and the last metrics. Call it
+// before the process exits.
 func (l *Logger) Shutdown(ctx context.Context) error {
-	if l == nil || l.exporter == nil {
+	if l == nil {
 		return nil
 	}
-	return l.exporter.shutdown(ctx)
+	var spans, metrics error
+	if l.exporter != nil {
+		spans = l.exporter.shutdown(ctx)
+	}
+	if l.ownsMeter {
+		metrics = l.meter.shutdown(ctx)
+	}
+	return errors.Join(spans, metrics)
 }
 
 func (l *Logger) Debug(ctx context.Context, message string, attrs map[string]any) {
