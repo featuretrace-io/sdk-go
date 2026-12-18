@@ -15,7 +15,7 @@ import (
 )
 
 // Version is reported as the instrumentation scope of exported spans.
-const Version = "0.2.0"
+const Version = "0.3.0"
 
 const (
 	exportInterval = 500 * time.Millisecond
